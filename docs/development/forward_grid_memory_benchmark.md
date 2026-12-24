@@ -145,3 +145,66 @@ Run the representative contour measurement with:
 python tools/benchmark_forward_grid_memory.py \
   --counts 10000 40000 160000 250000 --with-contours
 ```
+
+## Opt-in CPU parallel duration research (2026-12-24)
+
+This experiment does not change Dynamo Player, the default sequential engine,
+formal Revit projection/union, or certification. `ResearchParallelWorkers`
+must be explicitly set above 1 on `BuildWithField`; 1 is the existing default.
+Tiles own disjoint grid points, each worker owns its states and counters, and
+the reduction combines integer counts and maxima. Time samples are integrated
+in the existing order. The existing active-tile work and memory preflight
+remains in force; the parallel estimate additionally accounts for worker state.
+The estimates are not measured peak memory and do not guarantee allocation.
+Input snapshots must not be modified while a build is running.
+
+Run the standalone, non-gating comparison (no GPU or Revit required):
+
+```sh
+dotnet run -c Release --project tools/ForwardDurationBenchmark -- 100 10 4
+python tools/benchmark_forward_duration_v2a.py --size 100 --chunk 8192
+```
+
+The C# benchmark extends the Python benchmark's rectangle, 1 m grid, and
+20 m margin to 33 identical post-union time slices at 15-minute intervals.
+It checks every field value against the sequential result on every run.
+It measures `BuildWithField` only, including planning and materialization;
+it excludes projection, union, contours, masks, and Revit drawing. The Python
+benchmark has four samples and cannot be directly compared to these times.
+
+Example Linux cloud runner: Ubuntu 24.04.5, .NET 8.0.34, AMD EPYC 7763
+virtual machine, four logical processors, no GPU/Revit tested. Ten repeated
+runs per mode, sequential mode always first in the same process, nearest-rank
+p95. First calls include different JIT/cache effects, so they are not a fair
+cold-start comparison. The VM exhibited substantial timing variation.
+
+| Rectangle m | Grid points | Sequential first / median / p95 ms | 4 workers first / median / p95 ms |
+|---:|---:|---:|---:|
+| 1 | 1,764 | 18.95 / 6.70 / 10.67 | 22.72 / 6.68 / 6.93 |
+| 50 | 8,281 | 103.13 / 19.21 / 111.47 | 20.71 / 5.87 / 10.64 |
+| 100 | 19,881 | 283.83 / 29.57 / 223.16 | 30.14 / 15.07 / 18.01 |
+| 200 | 58,081 | 392.18 / 107.53 / 111.33 | 67.58 / 52.57 / 61.43 |
+
+The tiny case shows no meaningful median benefit and a slower first parallel
+call. These measurements do not establish end-to-end speedup, a 10x target,
+performance at Player Standard/High resolution, or real-machine performance.
+The C# suite passed 109 tests on each of .NET 8 and 10; the four targeted
+Python parity files passed six tests. An initial full Python run reported two
+bundle-layout failures after earlier commands created `runtime/__pycache__`;
+after removing the generated cache, both layout tests passed with
+`PYTHONDONTWRITEBYTECODE=1`. The full run was stopped before completion.
+Future baseline runs must separately record extraction, projection, union,
+duration, contours/masks, GPU upload/dispatch/readback, drawing/commit/redraw,
+total elapsed time, memory, first/repeat timings, hardware, driver and Revit
+build, with identical models and settings.
+
+Next GPU boundary: adapt numeric, meter-based mesh vertices/indices, solar
+vectors, measurement plane, common grid and time samples on the Revit main
+thread; pass no Revit objects or transactions to the worker. Compare the GPU
+per-slice binary masks and duration field to a CPU implementation on the same
+mesh and grid, then quantify differences to the existing native post-union
+fixture and formal projection. Clipping, holes, boundary rules, device loss,
+memory/readback, distribution approval and Revit 2025/2026 hardware validation
+remain open. The existing post-union snapshot is useful for downstream
+parity, but is not a mesh or a substitute for native projection. No GPU backend
+or production fallback is implemented by this experiment.

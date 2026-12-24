@@ -44,6 +44,23 @@ public sealed class ForwardPostUnionParityV0Tests
         AssertDuration(expected, built);
         AssertContours(expected, built.Result.EqualTimeContours);
         AssertChangingState(expected, snapshot, built.DurationField!);
+        foreach (var workers in new[] { 2, 4 })
+        for (var repeat = 0; repeat < 3; repeat++)
+        {
+            var parallel = ForwardShadowDurationV0.BuildWithField(snapshot,
+                new ForwardShadowDurationSettingsV0 {
+                    GridResolutionM = input.GetProperty("duration_settings").GetProperty("grid_resolution_m").GetDouble(),
+                    AnalysisMarginM = input.GetProperty("duration_settings").GetProperty("analysis_margin_m").GetDouble(),
+                    MaxGridPoints = input.GetProperty("duration_settings").GetProperty("max_duration_grid_points").GetInt32()
+                }, new ForwardShadowDurationExecutionOptionsV0 { ResearchParallelWorkers = workers, TileSizeCells = 2 });
+            Assert.True(parallel.Result.Complete);
+            Assert.Equal(built.DurationField!.Values, parallel.Field!.Values);
+            var contours = ForwardEqualTimeContourV0.Build(parallel.Result,
+                new ForwardEqualTimeContourSettingsV0 { EqualTimeContourLevelsMinutes =
+                    ReadDoubles(input.GetProperty("contour_settings").GetProperty("equal_time_contour_levels_minutes")) },
+                durationField: parallel.Field);
+            AssertContours(expected, contours);
+        }
     }
 
     private static void AssertDuration(JsonElement expected, ForwardPostUnionPipelineBuildResultV0 built)
