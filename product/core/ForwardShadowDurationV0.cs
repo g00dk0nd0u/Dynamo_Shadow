@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 
 namespace ShadowCore;
 
@@ -49,6 +50,7 @@ public sealed class ForwardShadowDurationExecutionOptionsV0
     public bool BboxPruning { get; set; } = true;
     public int TileSizeCells { get; set; } = ForwardShadowDurationV0.DefaultTileSizeCells;
     public long? AvailablePhysicalMemoryBytes { get; set; }
+    public int ResearchParallelWorkers { get; set; } = 1;
 }
 
 public sealed class ForwardShadowDurationTileV0
@@ -209,7 +211,8 @@ public static class ForwardShadowDurationV0
         if (snapshot.Slices.Count < 2 || !ValidSettings(settings))
             return FailedBuild("invalid_duration_input_or_settings", warnings);
         if (includeField && (executionOptions is null || executionOptions.TileSizeCells <= 0 ||
-            executionOptions.AvailablePhysicalMemoryBytes < 0))
+            executionOptions.AvailablePhysicalMemoryBytes < 0 ||
+            executionOptions.ResearchParallelWorkers < 1 || executionOptions.ResearchParallelWorkers > 64))
             return FailedBuild("invalid_duration_input_or_settings", warnings);
 
         var times = new List<double>(snapshot.Slices.Count);
@@ -260,6 +263,17 @@ public static class ForwardShadowDurationV0
         var activeCount = includeField ? activeTilePlan!.ActivePointCount : count;
         var diagnostics = includeField ? CreateDiagnostics(count, activeCount, activeTilePlan!,
             snapshot.Slices.Count, executionOptions!) : null;
+        if (includeField && executionOptions!.ResearchParallelWorkers > 1)
+        {
+            diagnostics!.EstimatedWorkingMemoryBytes +=
+                (long)executionOptions.ResearchParallelWorkers * (256L + 4L * times.Count);
+            if (diagnostics.EstimatedWorkingMemoryBytes > diagnostics.MemoryBudgetBytes)
+            {
+                diagnostics.LargeGridPreflightStatus = "blocked_memory";
+                return FailedBuild("large_grid_memory_budget_exceeded", warnings, count,
+                    settings.MaxGridPoints, resolution, diagnostics);
+            }
+        }
         if (includeField && count > SmallGridMaterializationLimit)
         {
             if (diagnostics!.EstimatedWorkingMemoryBytes > diagnostics.MemoryBudgetBytes)
@@ -281,23 +295,49 @@ public static class ForwardShadowDurationV0
             ? new List<DurationPointV0>((int)count) : null;
         var scalarValues = includeField ? new double[(int)count] : null;
         double maximum = 0; var shadowed = 0;
-        var states = new int[times.Count];
         IEnumerable<ForwardShadowDurationTileV0> tiles = includeField ? activeTiles! :
             new[]{new ForwardShadowDurationTileV0{TileX=0,TileY=0}};
         var tileSize = includeField ? executionOptions!.TileSizeCells : Math.Max(xCount,yCount);
-        foreach(var tile in tiles)
+        void EvaluateTile(ForwardShadowDurationTileV0 tile, int[] states,
+            ForwardShadowDurationEngineDiagnosticsV0? localDiagnostics, ref double localMaximum, ref int localShadowed)
+        {
         for (var yIndex = TileStart(tile.TileY,tileSize); yIndex < TileEnd(tile.TileY,tileSize,yCount); yIndex++)
         for (var xIndex = TileStart(tile.TileX,tileSize); xIndex < TileEnd(tile.TileX,tileSize,xCount); xIndex++)
         {
             var x = minX+xIndex*resolution; var y = minY+yIndex*resolution;
             for (var sliceIndex = 0; sliceIndex < compiled.Count; sliceIndex++)
                 states[sliceIndex] = Contains(compiled[sliceIndex], x, y,
-                    includeField && executionOptions!.BboxPruning, diagnostics) ? 1 : 0;
+                    includeField && executionOptions!.BboxPruning, localDiagnostics) ? 1 : 0;
             var duration = IntegrateShadowStatesTrapezoidal(states, times);
             if(!includeField) values?.Add(new DurationPointV0 { X = x, Y = y, ShadowDurationMinutes = duration });
             if(scalarValues is not null) scalarValues[yIndex*xCount+xIndex]=duration;
-            if (duration > 0) shadowed++;
-            maximum = Math.Max(maximum, duration);
+            if (duration > 0) localShadowed++;
+            localMaximum = Math.Max(localMaximum, duration);
+        }
+        }
+        if (includeField && executionOptions!.ResearchParallelWorkers > 1)
+        {
+            var sync = new object();
+            Parallel.ForEach(tiles, new ParallelOptions { MaxDegreeOfParallelism = executionOptions.ResearchParallelWorkers },
+                () => new ParallelTileState(times.Count),
+                (tile, _, local) => {
+                    EvaluateTile(tile, local.States, local.Diagnostics, ref local.Maximum, ref local.Shadowed);
+                    return local;
+                },
+                local => {
+                    lock (sync)
+                    {
+                        maximum = Math.Max(maximum, local.Maximum);
+                        shadowed += local.Shadowed;
+                        diagnostics!.BboxRejectCount += local.Diagnostics.BboxRejectCount;
+                        diagnostics.ContainmentEvaluationCount += local.Diagnostics.ContainmentEvaluationCount;
+                    }
+                });
+        }
+        else
+        {
+            var states = new int[times.Count];
+            foreach (var tile in tiles) EvaluateTile(tile, states, diagnostics, ref maximum, ref shadowed);
         }
         if(includeField && values is not null && scalarValues is not null)
             for(var yIndex=0;yIndex<yCount;yIndex++)for(var xIndex=0;xIndex<xCount;xIndex++)
@@ -327,6 +367,15 @@ public static class ForwardShadowDurationV0
                     ActiveEvaluationPointCount=activeCount} },
             StorageMode = result.StorageMode,
             DurationGridMaterialized = result.DurationGridMaterialized };
+    }
+
+    private sealed class ParallelTileState
+    {
+        internal ParallelTileState(int count) { States = new int[count]; }
+        internal readonly int[] States;
+        internal readonly ForwardShadowDurationEngineDiagnosticsV0 Diagnostics = new();
+        internal double Maximum;
+        internal int Shadowed;
     }
 
     private static bool ValidSettings(ForwardShadowDurationSettingsV0? settings) =>
