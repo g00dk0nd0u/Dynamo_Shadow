@@ -188,6 +188,11 @@ cold-start comparison. The VM exhibited substantial timing variation.
 The tiny case shows no meaningful median benefit and a slower first parallel
 call. These measurements do not establish end-to-end speedup, a 10x target,
 performance at Player Standard/High resolution, or real-machine performance.
+The C# suite passed 109 tests on each of .NET 8 and 10; the four targeted
+Python parity files passed six tests. An initial full Python run reported two
+bundle-layout failures after earlier commands created `runtime/__pycache__`;
+after removing the generated cache, both layout tests passed with
+`PYTHONDONTWRITEBYTECODE=1`. The full run was stopped before completion.
 Future baseline runs must separately record extraction, projection, union,
 duration, contours/masks, GPU upload/dispatch/readback, drawing/commit/redraw,
 total elapsed time, memory, first/repeat timings, hardware, driver and Revit
