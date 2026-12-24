@@ -64,6 +64,32 @@ public sealed class ForwardParallelDurationResearchTests
     }
 
     [Fact]
+    public void EachSampleMatchesBoundaryInclusiveContainmentOnEveryGridPoint()
+    {
+        var source = Snapshot(40);
+        var settings = new ForwardShadowDurationSettingsV0 {
+            GridResolutionM = 1, AnalysisMarginM = 3, MaxGridPoints = 10000 };
+        foreach (var slice in source.Slices)
+        {
+            var repeated = ForwardUnifiedShadowSliceSnapshotV0.Create(new[] {
+                new ForwardUnifiedShadowTimeSliceSnapshotV0 { Complete = true, TrueSolarMinutes = 0, Polygons = slice.Polygons },
+                new ForwardUnifiedShadowTimeSliceSnapshotV0 { Complete = true, TrueSolarMinutes = 1, Polygons = slice.Polygons }
+            });
+            var result = ForwardShadowDurationV0.BuildWithField(repeated, settings,
+                new ForwardShadowDurationExecutionOptionsV0 { ResearchParallelWorkers = 4, TileSizeCells = 7 });
+            Assert.True(result.Result.Complete);
+            var grid = result.Field!.GridSpec;
+            for (var y = 0; y < grid.YCount; y++)
+            for (var x = 0; x < grid.XCount; x++)
+            {
+                var expected = ForwardShadowDurationV0.ContainsShadowPoint(slice.Polygons,
+                    grid.OriginXM + x * grid.ResolutionM, grid.OriginYM + y * grid.ResolutionM) ? 1.0 : 0.0;
+                Assert.Equal(expected, result.Field.Values[y * grid.XCount + x]);
+            }
+        }
+    }
+
+    [Fact]
     public void ParallelPreflightBlocksBeforeEvaluationAndRejectsInvalidWorkers()
     {
         var snapshot = Snapshot(600);
@@ -74,6 +100,14 @@ public sealed class ForwardParallelDurationResearchTests
         Assert.False(blocked.Result.Complete);
         Assert.Contains("large_grid_memory_budget_exceeded", blocked.Result.Blockers);
         Assert.Equal(0, blocked.Result.EngineDiagnostics!.ContainmentEvaluationCount);
+        var manySlices = ForwardUnifiedShadowSliceSnapshotV0.Create(Enumerable.Range(0, 300).Select(i =>
+            new ForwardUnifiedShadowTimeSliceSnapshotV0 {
+                Complete = true, TrueSolarMinutes = i, Polygons = snapshot.Slices[0].Polygons
+            }).ToArray());
+        var workBlocked = ForwardShadowDurationV0.BuildWithField(manySlices, settings,
+            new ForwardShadowDurationExecutionOptionsV0 { ResearchParallelWorkers = 4 });
+        Assert.Contains("large_grid_work_budget_exceeded", workBlocked.Result.Blockers);
+        Assert.Equal(0, workBlocked.Result.EngineDiagnostics!.ContainmentEvaluationCount);
         foreach (var workers in new[] { 0, 65 })
         {
             var invalid = ForwardShadowDurationV0.BuildWithField(snapshot, settings,
