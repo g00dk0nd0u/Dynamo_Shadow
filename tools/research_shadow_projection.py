@@ -27,6 +27,9 @@ def validate(snapshot):
     if any(not isinstance(grid[k], int) or isinstance(grid[k], bool) or grid[k] < 1
            for k in ("nx", "ny")):
         raise ValueError("invalid grid dimensions")
+    if not finite([grid["origin_x_m"] + (grid["nx"] - 1) * grid["spacing_m"],
+                   grid["origin_y_m"] + (grid["ny"] - 1) * grid["spacing_m"]]):
+        raise ValueError("grid extent overflow")
     samples = snapshot["samples"]
     if len(samples) < 2:
         raise ValueError("at least two sun samples required")
@@ -72,7 +75,10 @@ def project(snapshot, sun):
             tri = (points[0], points[i], points[i + 1])
             if not all(math.isfinite(v) for p in tri for v in p):
                 raise ValueError("projection overflow")
-            if _cross(*tri) != 0:
+            area = _cross(*tri)
+            if not math.isfinite(area):
+                raise ValueError("projected area overflow")
+            if area != 0:
                 projected.append(tri)
     return projected
 
@@ -132,6 +138,7 @@ def integrate(masks, samples):
 
 
 def run(snapshot, candidate=False):
+    total_start = time.perf_counter()
     validate(snapshot)
     start = time.perf_counter()
     projections = [project(snapshot, sample["sun_to_source"]) for sample in snapshot["samples"]]
@@ -145,4 +152,5 @@ def run(snapshot, candidate=False):
     integration_ms = (time.perf_counter() - start) * 1000
     return {"masks": masks, "durations": durations, "projections": projections,
             "timings_ms": {"projection": projection_ms, "mask": mask_ms,
-                           "integration": integration_ms}}
+                           "integration": integration_ms,
+                           "total": (time.perf_counter() - total_start) * 1000}}

@@ -1,7 +1,11 @@
 import copy
+import random
 
 import pytest
 
+import shadow_duration
+import shadow_sun
+from tools import benchmark_research_projection as benchmark
 from tools import research_shadow_projection as research
 
 
@@ -64,12 +68,60 @@ def test_sloped_roof_true_north_resolved_direction_and_irregular_time():
     assert result["durations"][(0 + 3) * 12 + (-1 + 3)] == 10
 
 
+def test_true_north_resolved_using_existing_contract_and_production_integration():
+    _, direction = shadow_sun._model_direction_from_true_north_azimuth(0, 90)
+    sun = (direction["x"], direction["y"], 1)
+    data = snapshot([(0, 0, 1), (2, 0, 1), (0, 2, 1)],
+                    [(0, 1, 2)], (sun, (0, 1, 1), sun))
+    result = evaluate(data)
+    assert state(result, data, -1, 0) == 1
+    for i, duration in enumerate(result["durations"]):
+        assert duration == shadow_duration.integrate_shadow_states_trapezoidal(
+            [mask[i] for mask in result["masks"]], [0, 20, 70])
+
+
 def test_low_sun_and_skinny_triangle_preserve_candidate_parity():
     data = snapshot([(0, 0, 1), (2, 0, 1), (2, 1e-10, 1)],
                     [(0, 1, 2)], ((1, 0, 0.001), (1, 0, 0.001)))
     data["grid"]["origin_x_m"] = -1001
     result = evaluate(data)
     assert state(result, data, -1000, 0) == 1
+
+
+def test_random_triangle_soups_match_every_grid_point():
+    rng = random.Random(172)
+    for _ in range(30):
+        vertices = [(rng.uniform(-5, 5), rng.uniform(-5, 5), rng.uniform(-2, 4))
+                    for _ in range(12)]
+        data = snapshot(vertices, [(i, i + 1, i + 2) for i in range(0, 12, 3)],
+                        ((1, -1, .2), (-.5, 1, 2), (0, 0, 1)))
+        evaluate(data)
+
+
+def test_comparison_reports_boundary_and_nonboundary_mismatches():
+    data = snapshot([(0, 0, 1), (4, 0, 1), (0, 4, 1)], [(0, 1, 2)])
+    reference = research.run(data)
+    candidate = copy.deepcopy(reference)
+    for x, y in ((0, 0), (1, 1), (6, 6)):
+        index = (y + 3) * 12 + x + 3
+        candidate["masks"][0][index] ^= 1
+        candidate["durations"][index] += 10
+    result = benchmark.compare(reference, candidate, data)
+    assert result["boundary_mask_mismatches"] == 1
+    assert result["other_mask_mismatches"] == 2
+    assert result["max_duration_abs_difference_minutes"] == 10
+    assert not result["contour_geometry_identical"]
+
+
+def test_benchmark_reports_stage_times_and_unmeasured_gpu():
+    report = benchmark.benchmark(4, 1)
+    assert report["grid"]["nx"] == 5
+    assert report["comparison"]["boundary_mask_mismatches"] == 0
+    assert report["comparison"]["other_mask_mismatches"] == 0
+    assert report["comparison"]["contour_geometry_identical"]
+    assert set(report["cpu"]["bounded_cpu"]["timings_ms"]) == {
+        "projection", "mask", "integration", "total"}
+    assert report["gpu"]["dispatch_ms"] is None
 
 
 @pytest.mark.parametrize("change", ["horizon", "time", "indices", "grid", "nan"])
