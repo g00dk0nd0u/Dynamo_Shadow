@@ -89,17 +89,39 @@ These results do not imply that accumulation itself accelerated: both variants
 use the same accumulation. Projection cost is included but native Revit union,
 mesh extraction, and actual GPU transfer/dispatch/readback are not.
 
-## GPU status
+## GPU status and Windows experiment
 
-No GPU result has been measured on this Linux host. The benchmark reports
-transfer, dispatch and readback as `null`, not zero. D3D11 compute is a native
-Windows facility, but GPU double precision is optional and float32 does not
-reproduce the reference's double-precision 1e-9 m boundary rule. Hardware
-adapter selection, shader precision, boundary classification, overflow, resource
-limits and actual transfers must be measured and recorded on Windows; a mock or
-WARP execution is not an RTX result. Use identical input/grid/sun samples and
-compare all masks, durations, contours and maximum locations before claiming
-parity. Test RTX 3060 and RTX 4080 separately and record Windows version, GPU,
-driver, CPU, commit, inputs, repeat count, median/p95 and peak memory. GPU
-availability and Revit validation are both prerequisites to any further
-integration; no production switch is authorized by this experiment.
+`tools/d3d11_shadow_poc/` contains an independent Windows D3D11 hardware-only
+runner and HLSL shader. It has not been built or executed on Windows in this
+work. The runner uses float32, has explicit input/work caps, and rejects some
+valid CPU inputs (including sun Z below 0.0001); it cannot establish the
+double-precision reference's 1e-9 m boundary semantics. It uses no CUDA or
+third-party library. Building from source needs an existing Visual C++ compiler
+and Windows SDK; they are not included here. If they are absent, this build
+prerequisite is unresolved without installing development tools. See the
+runner's README for its exact limits, build, protocol and minimal input.
+
+On each Windows RTX 3060 and 4080 machine, separately record Windows version,
+GPU/driver, CPU, commit and repeat count. With a built runner, from the
+repository root run:
+
+```text
+python tools/benchmark_research_projection.py --sizes 50 100 200 --repeats 10 --gpu-executable tools/d3d11_shadow_poc/d3d11_shadow_poc.exe --gpu-shader tools/d3d11_shadow_poc/shadow.hlsl > gpu-benchmark.json
+```
+
+Keep the output outside Git. The same snapshot, grid and samples go to both
+engines. JSON records CPU median/p95 and compares every GPU mask and duration,
+plus contour and maximum differences. GPU upload/setup CPU time, GPU timestamp
+dispatch time and blocking readback CPU time are reported separately; they are
+not additive isolated transfer measurements. Disjoint timestamps are `null`.
+The current memory figures estimate retained CPU objects only, not GPU or peak
+memory; collect peak GPU/process memory externally and document the method.
+Each GPU iteration starts a process and includes neither shader compilation nor
+device creation in those stage times. There is no end-to-end GPU total yet.
+
+GPU failures, unsupported inputs or unavailable runners are explicitly labelled
+`bounded_cpu_fallback` and compared on the same input; GPU timing remains
+`null`. A mock or software adapter is not an RTX result. No GPU result has been
+measured here; hardware, shader precision, boundary differences, and Revit
+validation remain prerequisites to further integration. No production switch
+is authorized by this experiment.

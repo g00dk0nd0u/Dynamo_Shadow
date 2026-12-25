@@ -6,6 +6,7 @@ import pytest
 import shadow_duration
 import shadow_sun
 from tools import benchmark_research_projection as benchmark
+from tools import research_d3d11_client as client
 from tools import research_shadow_projection as research
 
 
@@ -122,6 +123,38 @@ def test_benchmark_reports_stage_times_and_unmeasured_gpu():
     assert set(report["cpu"]["bounded_cpu"]["timings_ms"]) == {
         "projection", "mask", "integration", "total"}
     assert report["gpu"]["dispatch_ms"] is None
+
+
+def test_missing_gpu_runner_falls_back_without_changing_samples(monkeypatch):
+    data = benchmark.make_snapshot(4)
+    def unavailable(*args, **kwargs):
+        raise FileNotFoundError("unavailable")
+    monkeypatch.setattr(client.subprocess, "run", unavailable)
+    result = client.run(data, "missing", "shader")
+    reference = research.run(data)
+    assert result["backend"] == "bounded_cpu_fallback"
+    assert result["gpu_timings_ms"] is None
+    assert result["masks"] == reference["masks"]
+    assert result["durations"] == reference["durations"]
+
+
+def test_gpu_protocol_mock_is_not_a_hardware_test(monkeypatch):
+    data = snapshot([(0, 0, 1), (2, 0, 1), (0, 2, 1)], [(0, 1, 2)])
+    reference = research.run(data)
+    header = "OK 12 12 2"
+    lines = [header] + [" ".join(map(str, mask)) for mask in reference["masks"]]
+    lines.append(" ".join(map(str, reference["durations"])))
+    class Response:
+        returncode = 0
+        stdout = "\n".join(lines)
+        stderr = ('TIMING {"upload_setup_cpu_ms":1,'
+                  '"dispatch_gpu_ms":null,"readback_cpu_ms":2}')
+    monkeypatch.setattr(client.subprocess, "run", lambda *args, **kwargs: Response())
+    result = client.run(data, "not-executed", "shader")
+    assert result["backend"] == "d3d11_hardware_unverified"
+    assert result["masks"] == reference["masks"]
+    assert result["durations"] == reference["durations"]
+    assert result["gpu_timings_ms"]["dispatch_gpu_ms"] is None
 
 
 @pytest.mark.parametrize("change", ["horizon", "time", "indices", "grid", "nan"])

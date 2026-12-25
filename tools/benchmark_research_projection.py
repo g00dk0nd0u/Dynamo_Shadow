@@ -11,8 +11,10 @@ from pathlib import Path
 
 if __package__:
     from . import research_shadow_projection as research
+    from . import research_d3d11_client as d3d11
 else:
     import research_shadow_projection as research
+    import research_d3d11_client as d3d11
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "runtime"))
@@ -28,7 +30,7 @@ def make_snapshot(size):
             "grid": {"origin_x_m": 0.0, "origin_y_m": 0.0, "spacing_m": 1.0,
                      "nx": size + 1, "ny": size + 1},
             "samples": [{"minute": m, "sun_to_source": sun} for m, sun in
-                        ((0, (1, 1, 1)), (30, (0, 1, 2)), (60, (-1, 1, 1)))]}
+                        ((0, (1, 1, 1)), (30, (0, .5, 1)), (60, (-1, 1, 1)))]}
 
 
 def _contours(values, grid, level):
@@ -106,7 +108,7 @@ def _stats(values):
     return {"median": statistics.median(values), "p95": values[math.ceil(.95 * len(values)) - 1]}
 
 
-def benchmark(size, repeats):
+def benchmark(size, repeats, executable=None, shader=None):
     snapshots = []
     for _ in range(repeats):
         start = time.perf_counter()
@@ -121,23 +123,44 @@ def benchmark(size, repeats):
         runs[name] = {"timings_ms": {stage: _stats([r["timings_ms"][stage] for r in results])
                       for stage in ("projection", "mask", "integration", "total")},
                       "retained_bytes_estimate": _size(results[-1])}
+    gpu = {"status": "not_requested", "transfer_ms": None,
+           "dispatch_ms": None, "readback_ms": None}
+    if executable:
+        gpu_runs = [d3d11.run(snapshot, executable, shader) for _ in range(repeats)]
+        failed = next((r for r in gpu_runs if r["backend"] != "d3d11_hardware_unverified"), None)
+        if failed:
+            gpu = {"status": "bounded_cpu_fallback", "reason": failed["reason"],
+                   "transfer_ms": None, "dispatch_ms": None, "readback_ms": None,
+                   "comparison": compare(outputs["reference"], failed, snapshot)}
+        else:
+            def timing(key):
+                values = [r["gpu_timings_ms"][key] for r in gpu_runs]
+                return _stats(values) if all(value is not None for value in values) else None
+            gpu = {"status": "hardware_execution_unverified", "upload_setup_cpu_ms":
+                   timing("upload_setup_cpu_ms"), "dispatch_gpu_ms": timing("dispatch_gpu_ms"),
+                   "readback_cpu_ms": timing("readback_cpu_ms"),
+                   "comparison": compare(outputs["reference"], gpu_runs[-1], snapshot)}
     return {"size_m": size, "grid": snapshot["grid"], "sample_count": len(snapshot["samples"]),
             "snapshot_ms": _stats(snapshots), "snapshot_retained_bytes_estimate": _size(snapshot),
             "cpu": runs, "comparison": compare(outputs["reference"], outputs["bounded_cpu"], snapshot),
-            "gpu": {"status": "not_implemented", "transfer_ms": None,
-                    "dispatch_ms": None, "readback_ms": None}}
+            "gpu": gpu}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sizes", nargs="+", type=int, default=[50, 100, 200])
     parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--gpu-executable")
+    parser.add_argument("--gpu-shader")
     args = parser.parse_args()
     if args.repeats < 1 or any(size < 2 for size in args.sizes):
         parser.error("repeats must be positive and sizes at least 2")
+    if bool(args.gpu_executable) != bool(args.gpu_shader):
+        parser.error("--gpu-executable and --gpu-shader must be supplied together")
     print(json.dumps({"research_only": True, "platform": platform.platform(),
                       "python": platform.python_version(), "repeats": args.repeats,
-                      "cases": [benchmark(size, args.repeats) for size in args.sizes]}, indent=2))
+                      "cases": [benchmark(size, args.repeats, args.gpu_executable, args.gpu_shader)
+                                for size in args.sizes]}, indent=2))
 
 
 if __name__ == "__main__":
